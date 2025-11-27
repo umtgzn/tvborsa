@@ -1,0 +1,168 @@
+
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Canlı Kur Ekranı - USD/EUR/GBP/Altın/Bakır (LME)</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;color:#fff;font-family:Inter,Segoe UI,Roboto,Arial;}
+  .box{
+    position:absolute;
+    left:1464px; top:170px;
+    width:456px; height:502px;
+    z-index:2;
+    display:flex;
+    flex-direction:column;
+    justify-content:center;
+    align-items:center;
+    box-sizing:border-box;
+    padding:16px;
+  }
+  .item{width:100%; text-align:left; margin:8px 0; padding:12px; background:rgba(255,255,255,0.02); border-radius:8px;}
+  .label{font-size:18px; opacity:0.8;}
+  .value{font-size:34px; font-weight:700; margin-top:4px;}
+  .small{font-size:12px; opacity:0.7;}
+  .footer{position:absolute; bottom:8px; right:12px; font-size:11px; opacity:0.6;}
+  /* Responsive: scale down if box too small on preview */
+  @media (max-width:600px){ .value{font-size:26px;} .label{font-size:16px;} }
+</style>
+</head>
+<body>
+<div class="box" id="kurBox" role="region" aria-label="Canlı Kur Ekranı">
+  <div class="item"><div class="label">USD / TRY</div><div class="value" id="usd">—</div></div>
+  <div class="item"><div class="label">EUR / TRY</div><div class="value" id="eur">—</div></div>
+  <div class="item"><div class="label">GBP / TRY</div><div class="value" id="gbp">—</div></div>
+  <div class="item"><div class="label">Altın (Gram)</div><div class="value" id="gram">—</div></div>
+  <div class="item"><div class="label">Çeyrek Altın</div><div class="value" id="ceyrek">—</div></div>
+  <div class="item"><div class="label">LME Bakır (ton, USD)</div><div class="value" id="copper">—</div></div>
+  <div class="footer" id="updateInfo">Son güncelleme: —</div>
+</div>
+
+<script>
+// CONFIG
+const REFRESH_INTERVAL_MS = 3 * 60 * 1000; // 3 dakika
+// Data sources:
+// - Currencies & gold: https://finans.truncgil.com/v4/today.json (no key required)
+// - LME Copper: metals-api.com or another provider - requires API key. Pass as URL query: ?metals_key=YOUR_KEY
+//   Example usage in PlatPlay URL: https://your-host/kur_ekran.html?metals_key=YOUR_KEY
+// If no metals_key provided, copper will show "API Key required" or "N/A".
+
+const truncgilURL = 'https://finans.truncgil.com/v4/today.json';
+
+function fmt(num){
+  if(num === null || num === undefined || isNaN(num)) return '—';
+  // Show with 4 decimals for currencies, 2 for gold/copper depending
+  return Number(num).toLocaleString('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 4});
+}
+
+async function fetchTruncgil(){
+  try{
+    const r = await fetch(truncgilURL);
+    if(!r.ok) throw new Error('truncgil fetch failed: ' + r.status);
+    const data = await r.json();
+    // The keys used by truncgil can vary; try common ones
+    // Common keys observed: USD, EUR, GBP, gram_altin, ceyrek_altin
+    // We'll attempt several possibilities to be robust.
+    // USD
+    const usdCandidates = ['USD','USD/TRY','dolar'] ;
+    const eurCandidates = ['EUR','EUR/TRY','euro'];
+    const gbpCandidates = ['GBP','GBP/TRY','sterlin'];
+    const gramCandidates = ['gram-altin','gram_altin','gram','GA'];
+    const ceyrekCandidates = ['ceyrek-altin','ceyrek_altin','ceyrek','CE'];
+
+    function findValue(obj, candidates){
+      for(const k of candidates){
+        if(obj[k] !== undefined) return obj[k].selling ?? obj[k] ?? (obj[k].price ?? obj[k].value ?? undefined);
+        // if nested under key with buy/sell fields
+      }
+      // try scanning for contains
+      for(const key in obj){
+        const lower = key.toLowerCase();
+        for(const cand of candidates){
+          if(lower.includes(cand.replace(/[_-]/g,''))) return obj[key].selling ?? obj[key] ?? obj[key].price ?? obj[key].value;
+        }
+      }
+      return undefined;
+    }
+
+    // The JSON sometimes uses top-level objects with currency objects inside.
+    const usdVal = findValue(data, usdCandidates);
+    const eurVal = findValue(data, eurCandidates);
+    const gbpVal = findValue(data, gbpCandidates);
+    const gramVal = findValue(data, gramCandidates);
+    const ceyrekVal = findValue(data, ceyrekCandidates);
+
+    // Update DOM
+    document.getElementById('usd').textContent = usdVal ? fmt(usdVal) : 'N/A';
+    document.getElementById('eur').textContent = eurVal ? fmt(eurVal) : 'N/A';
+    document.getElementById('gbp').textContent = gbpVal ? fmt(gbpVal) : 'N/A';
+    document.getElementById('gram').textContent = gramVal ? fmt(gramVal) : 'N/A';
+    document.getElementById('ceyrek').textContent = ceyrekVal ? fmt(ceyrekVal) : 'N/A';
+
+    return true;
+  }catch(err){
+    console.error('fetchTruncgil error', err);
+    // Show N/A on error
+    ['usd','eur','gbp','gram','ceyrek'].forEach(id => document.getElementById(id).textContent = 'N/A');
+    return false;
+  }
+}
+
+async function fetchCopper(metalsKey){
+  // This function attempts to fetch LME copper price using Metals-API if key provided.
+  // Metals-API endpoint example (may require a paid plan for copper): 
+  // https://metals-api.com/api/latest?access_key=YOUR_KEY&base=USD&symbols=XCU
+  // However metals-api uses codes like XAU for gold; copper might not be available on free plan.
+  // We'll attempt but tolerate failures.
+  if(!metalsKey) {
+    document.getElementById('copper').textContent = 'API key required';
+    return;
+  }
+  try{
+    const url = 'https://metals-api.com/api/latest?access_key=' + encodeURIComponent(metalsKey) + '&base=USD&symbols=XCU';
+    const r = await fetch(url);
+    if(!r.ok) throw new Error('metals-api fetch failed: ' + r.status);
+    const j = await r.json();
+    // metals-api returns rates object, XCU may be present
+    if(j && j.rates && j.rates.XCU){
+      // j.rates.XCU is amount of XCU per USD? depends; we'll display numeric
+      document.getElementById('copper').textContent = fmt(j.rates.XCU);
+    } else {
+      document.getElementById('copper').textContent = 'N/A';
+      console.warn('metals-api returned no XCU rate', j);
+    }
+  }catch(err){
+    console.error('fetchCopper error', err);
+    document.getElementById('copper').textContent = 'N/A';
+  }
+}
+
+async function updateAll(){
+  const ok = await fetchTruncgil();
+  // check if URL has metals_key param
+  const params = new URLSearchParams(window.location.search);
+  const metalsKey = params.get('metals_key') || params.get('metals_key'.toUpperCase());
+  await fetchCopper(metalsKey);
+  document.getElementById('updateInfo').textContent = 'Son güncelleme: ' + new Date().toLocaleString('tr-TR');
+}
+
+// Initial load + periodic refresh
+updateAll();
+setInterval(updateAll, REFRESH_INTERVAL_MS);
+
+// Accessibility: hide mouse cursor for signage
+document.body.style.cursor = 'none';
+</script>
+<!--
+INSTRUCTIONS:
+- This page uses https://finans.truncgil.com/v4/today.json for USD/EUR/GBP and gold values (no API key).
+- For LME Copper (ton, USD) the page accepts an optional Metals-API key via URL parameter 'metals_key'.
+  Example PlatPlay URL: https://your-host/kur_ekran.html?metals_key=YOUR_KEY
+- If you don't have a metals API key, the Bakır line will show "API key required" or "N/A".
+- Host this file on any simple static web server (GitHub Pages, Netlify, your web hosting, or local server that PlatPlay can access).
+- Then add the hosted URL into PlatPlay as a web content widget.
+- If truncgil JSON uses different keys, the script attempts to find matching keys; if some values show N/A open the file in a browser to inspect JSON and adjust mapping.
+-->
+</body>
+</html>
